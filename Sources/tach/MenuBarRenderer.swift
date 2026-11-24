@@ -18,14 +18,14 @@ enum MenuBarRenderer {
     }
 
     static func placeholder() -> NSImage {
-        render(text: "CPU  --  GPU  --  RAM  --")
+        render(text: "CPU  --  RAM  --")
     }
 
     static func format(_ sample: Sample) -> String {
         // Fixed-width fields: 3 chars for a 0-100 percent, zero-padded.
-        // M3 will prepend network (e.g. "▲1.2 ▼0.8") once that sampler lands.
-        let g = sample.gpu.map { pct($0.overallPct) } ?? "--"
-        return "CPU \(pct(sample.cpu.overallPct))  GPU \(g)  RAM \(pct(sample.memory.usedPct))"
+        // GPU is dropdown-only by design. M3 will prepend network
+        // (e.g. "▲1.2 ▼0.8") once that sampler lands.
+        return "CPU \(pct(sample.cpu.overallPct))  RAM \(pct(sample.memory.usedPct))"
     }
 
     private static func pct(_ v: Double) -> String {
