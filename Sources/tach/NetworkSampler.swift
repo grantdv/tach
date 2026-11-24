@@ -24,6 +24,7 @@ final class NetworkSampler {
     private var names: [String: String]?   // bsd name → local name
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // bsd names, current display order
+    private let maxRows = 3
 
     private func localNames() -> [String: String] {
         if let cached = names { return cached }
@@ -92,6 +93,8 @@ final class NetworkSampler {
 
         guard !slices.isEmpty else { return nil }
         applyStableOrder(&slices, name: { $0.bsdName }, activity: { $0.upBps + $0.downBps }, now: now)
+        // Only the top active interfaces; totals still cover everything.
+        slices = Array(slices.prefix(maxRows))
         return NetStat(upBps: totalUp, downBps: totalDown, slices: slices)
     }
 

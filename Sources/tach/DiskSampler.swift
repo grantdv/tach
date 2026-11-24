@@ -23,6 +23,7 @@ final class DiskSampler {
         // keyed by the provider's registry entry ID
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
+    private let maxRows = 3
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -84,6 +85,8 @@ final class DiskSampler {
             }
         }
         lastOrder = slices.map(\.name)
+        // Only the top active disks; totals still cover everything.
+        slices = Array(slices.prefix(maxRows))
         return DiskStat(readBps: totalR, writeBps: totalW, slices: slices)
     }
 
