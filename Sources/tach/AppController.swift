@@ -19,6 +19,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
+    private var netSeparator: NSMenuItem!
+    private var diskSeparator: NSMenuItem!
+    private var gridItem: NSMenuItem!
+    private var netDetailItems: [NSMenuItem] = []
+    private var diskDetailItems: [NSMenuItem] = []
     private var cpuValueLabel: NSTextField!
     private var gpuValueLabel: NSTextField!
     private var netValueLabel: NSTextField!
@@ -51,8 +56,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         let statsItem = NSMenuItem()
         statsItem.view = buildStatsGridView()
         menu.addItem(statsItem)
+        diskSeparator = .separator()
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Tach", action: #selector(quit), keyEquivalent: "q"))
+        // netSeparator / diskSeparator are inserted on demand by updateDetail,
+        // so empty sections don't leave stacked separators behind.
+        netSeparator = .separator()
+        gridItem = statsItem
         statusItem.menu = menu   // M2 replaces this with the dropdown window
 
         let hb = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -103,6 +113,56 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.diskValueLabel.stringValue = sample.disk.map { "R\(Self.mbs($0.readBps)) W\(Self.mbs($0.writeBps))" } ?? "—"
             self.ramValueLabel.stringValue = "\(Int(sample.memory.usedPct.rounded()))%"
             self.swapValueLabel.stringValue = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
+
+            // Breakdown rows (hidden entirely when there is no data).
+            self.updateDetail(&self.netDetailItems, after: self.netSeparator,
+                              titles: sample.net.map { s in
+                s.slices.map { sl in
+                    "\(Self.pad(sl.localName, to: 20))  ▲\(Self.mbs(sl.upBps)) ▼\(Self.mbs(sl.downBps))"
+                }
+            } ?? [])
+            self.updateDetail(&self.diskDetailItems, after: self.diskSeparator,
+                              titles: sample.disk.map { s in
+                s.slices.map { sl in
+                    "\(Self.pad(sl.name, to: 22))  R\(Self.mbs(sl.readBps)) W\(Self.mbs(sl.writeBps))"
+                }
+            } ?? [])
+        }
+    }
+
+    /// Rebuilds the plain-text breakdown rows after a separator.
+    /// Plain NSMenuItems (no custom views) — the menu lays these out itself.
+    private func updateDetail(_ store: inout [NSMenuItem], after separator: NSMenuItem, titles: [String]) {
+        for item in store { menu.removeItem(item) }
+        store.removeAll(keepingCapacity: true)
+        if titles.isEmpty {
+            if let i = menu.items.firstIndex(where: { $0 === separator }) {
+                menu.removeItem(at: i)
+            }
+            return
+        }
+        if !menu.items.contains(where: { $0 === separator }) {
+            if separator === netSeparator {
+                menu.insertItem(separator, at: menu.index(of: gridItem) + 1)
+            } else {
+                // Disk rows go after the last net row (or after the net sep).
+                var anchor: NSMenuItem = gridItem
+                if let last = netDetailItems.last { anchor = last }
+                else if menu.items.contains(where: { $0 === netSeparator }) { anchor = netSeparator }
+                menu.insertItem(separator, at: menu.index(of: anchor) + 1)
+            }
+        }
+        var index = menu.index(of: separator) + 1
+        for title in titles {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            item.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+            )
+            menu.insertItem(item, at: index)
+            store.append(item)
+            index += 1
         }
     }
 
@@ -149,6 +209,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
     static func formatSpeed(up: Double, down: Double) -> String {
         "▲\(mbs(up)) ▼\(mbs(down))"
+    }
+    static func pad(_ s: String, to width: Int) -> String {
+        s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
     }
 
     @objc private func quit() {

@@ -1,11 +1,17 @@
 import Foundation
 import SystemConfiguration
 
+struct NetSlice: Equatable {
+    var bsdName: String          // e.g. "en0"
+    var localName: String        // e.g. "Wi-Fi"
+    var upBps: Double
+    var downBps: Double
+}
+
 struct NetStat: Equatable {
     var upBps: Double            // bytes/sec, summed over all interfaces
     var downBps: Double
-    var bsdName: String          // busiest interface, e.g. "en0"
-    var localName: String        // e.g. "Wi-Fi"
+    var slices: [NetSlice]       // per-interface breakdown
 }
 
 /// Per-interface throughput from getifaddrs/if_data counter deltas.
@@ -57,7 +63,7 @@ final class NetworkSampler {
 
         let now = Date()
         var totalUp = 0.0, totalDown = 0.0
-        var busiest: (bsd: String, total: UInt64)?
+        var slices: [NetSlice] = []
 
         for (name, packed) in cur {
             let inBytes = packed & 0xFFFF_FFFF
@@ -69,20 +75,21 @@ final class NetworkSampler {
             let din  = inBytes  >= pIn  ? inBytes  - pIn  : 0
             let dout = outBytes >= pOut ? outBytes - pOut : 0
             let dt = now.timeIntervalSince(p.time)
-            totalUp += Double(dout) / dt
-            totalDown += Double(din) / dt
-            let total = din + dout
-            if total > 0, busiest == nil || total > busiest!.total {
-                busiest = (name, total)
+            let up = Double(dout) / dt
+            let down = Double(din) / dt
+            totalUp += up
+            totalDown += down
+            if up > 0 || down > 0 {
+                slices.append(NetSlice(bsdName: name, localName: localNames()[name] ?? name,
+                                       upBps: up, downBps: down))
             }
         }
 
         // Store the combined 64-bit view for the next tick.
         prev = cur.mapValues { ($0, now) }
 
-        guard let b = busiest else { return nil }
-        let names = localNames()
-        return NetStat(upBps: totalUp, downBps: totalDown, bsdName: b.bsd,
-                       localName: names[b.bsd] ?? b.bsd)
+        guard !slices.isEmpty else { return nil }
+        slices.sort { $0.upBps + $0.downBps > $1.upBps + $1.downBps }
+        return NetStat(upBps: totalUp, downBps: totalDown, slices: slices)
     }
 }

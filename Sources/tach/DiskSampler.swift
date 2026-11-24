@@ -1,16 +1,26 @@
 import Foundation
 import IOKit
 
-struct DiskStat: Equatable {
-    var readBps: Double     // bytes/sec, all physical volumes
+struct DiskSlice: Equatable {
+    var name: String             // e.g. "APPLE SSD AP0512Z"
+    var readBps: Double          // bytes/sec
     var writeBps: Double
 }
 
-/// Aggregate disk throughput from the IOBlockStorageDriver "Statistics"
-/// registry dictionary — the same source Disk Arbitration tools use.
-/// Public IOKit only; one registry pass per tick.
+struct DiskStat: Equatable {
+    var readBps: Double          // summed across all physical disks
+    var writeBps: Double
+    var slices: [DiskSlice]      // per-physical-disk breakdown
+}
+
+/// Disk throughput from the IOBlockStorageDriver "Statistics" registry dict.
+///
+/// Each driver's provider (the IOBlockStorageDevice) is the physical disk;
+/// its "Device Characteristics" dictionary carries a "Product Name" we use
+/// as the display label. Public IOKit only; one registry pass per tick.
 final class DiskSampler {
-    private var prev: (reads: UInt64, writes: UInt64, time: Date)?
+    private var prev: [UInt64: (reads: UInt64, writes: UInt64, time: Date)] = [:]
+        // keyed by the provider's registry entry ID
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -19,29 +29,80 @@ final class DiskSampler {
         ) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(it) }
 
-        var reads: UInt64 = 0, writes: UInt64 = 0
+        // Accumulate raw counters per physical disk.
+        var perDisk: [UInt64: (name: String, reads: UInt64, writes: UInt64)] = [:]
+
         while true {
             let svc = IOIteratorNext(it)
             if svc == 0 { break }
-            var props: Unmanaged<CFMutableDictionary>?
-            if IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-               let cf = props?.takeRetainedValue() {
-                let d = cf as NSDictionary
-                if let s = d["Statistics"] as? [String: Any] {
-                    reads  += (s["Bytes (Read)"]  as? UInt64) ?? 0
-                    writes += (s["Bytes (Written)"] as? UInt64) ?? 0
-                }
-            }
-            IOObjectRelease(svc)
+            defer { IOObjectRelease(svc) }
+
+            guard let stats = statistics(for: svc),
+                  let disk = physicalDisk(for: svc) else { continue }
+            let entry = perDisk[disk.id] ?? (disk.name, 0, 0)
+            perDisk[disk.id] = (entry.name, entry.reads + stats.reads, entry.writes + stats.writes)
         }
 
         let now = Date()
-        defer { prev = (reads, writes, now) }
+        defer {
+            for (id, v) in perDisk { prev[id] = (v.reads, v.writes, now) }
+        }
 
-        guard let p = prev, now.timeIntervalSince(p.time) > 0,
-              reads >= p.reads, writes >= p.writes else { return nil }
-        let dt = now.timeIntervalSince(p.time)
-        return DiskStat(readBps: Double(reads - p.reads) / dt,
-                        writeBps: Double(writes - p.writes) / dt)
+        // Delta per provider, collapsing entries with identical names (a
+        // phantom duplicate driver sometimes registers twice for one USB disk).
+        var byName: [String: (r: Double, w: Double)] = [:]
+        for (id, v) in perDisk {
+            guard let p = prev[id], now.timeIntervalSince(p.time) > 0,
+                  v.reads >= p.reads, v.writes >= p.writes else { continue }
+            let dt = now.timeIntervalSince(p.time)
+            let r = Double(v.reads - p.reads) / dt
+            let w = Double(v.writes - p.writes) / dt
+            let e = byName[v.name] ?? (0.0, 0.0)
+            byName[v.name] = (e.r + r, e.w + w)
+        }
+
+        var totalR = 0.0, totalW = 0.0
+        var slices: [DiskSlice] = []
+        for (name, v) in byName {
+            totalR += v.r
+            totalW += v.w
+            slices.append(DiskSlice(name: name, readBps: v.r, writeBps: v.w))
+        }
+
+        guard !slices.isEmpty else { return nil }
+        // Most active first.
+        slices.sort { $0.readBps + $0.writeBps > $1.readBps + $1.writeBps }
+        return DiskStat(readBps: totalR, writeBps: totalW, slices: slices)
+    }
+
+    private func statistics(for svc: io_registry_entry_t) -> (reads: UInt64, writes: UInt64)? {
+        var props: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let cf = props?.takeRetainedValue(),
+              let s = (cf as NSDictionary)["Statistics"] as? [String: Any] else { return nil }
+        return ((s["Bytes (Read)"] as? UInt64) ?? 0,
+                (s["Bytes (Written)"] as? UInt64) ?? 0)
+    }
+
+    /// The physical disk behind a driver: its provider in the service plane.
+    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, name: String)? {
+        var provider: io_registry_entry_t = 0
+        guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &provider) == KERN_SUCCESS,
+              provider != 0 else { return nil }
+        defer { IOObjectRelease(provider) }
+
+        var id: UInt64 = 0
+        IORegistryEntryGetRegistryEntryID(provider, &id)
+        guard id != 0 else { return nil }
+
+        var name = "Disk"
+        var props: Unmanaged<CFMutableDictionary>?
+        if IORegistryEntryCreateCFProperties(provider, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+           let cf = props?.takeRetainedValue(),
+           let dc = (cf as NSDictionary)["Device Characteristics"] as? [String: Any],
+           let pn = dc["Product Name"] as? String, !pn.isEmpty {
+            name = pn
+        }
+        return (id, name)
     }
 }
