@@ -4,6 +4,7 @@ import Foundation
 struct Sample: Equatable {
     var date: Date
     var cpu: CPUStat
+    var gpu: GPUStat?           // nil if the GPU couldn't be read this tick
     var memory: MemoryStat
 }
 
@@ -12,15 +13,24 @@ struct CPUStat: Equatable {
     var perCorePct: [Double]    // one entry per physical core, 0...100
 }
 
+struct GPUStat: Equatable {
+    var overallPct: Double      // 0...100, max across accelerators
+}
+
 struct MemoryStat: Equatable {
     var totalBytes: UInt64
-    var freeBytes: UInt64
+    var appBytes: UInt64          // anonymous pages (Activity Monitor "App Memory")
     var wiredBytes: UInt64
     var compressedBytes: UInt64
     var swapBytes: UInt64
 
+    /// Matches Activity Monitor's "Memory Used" = App + Wired + Compressed.
+    /// We deliberately do NOT use (total - free): macOS fills free RAM with
+    /// reclaimable file cache, so free is near zero and that formula pegs at 100.
     var usedPct: Double {
-        totalBytes > 0 ? 100.0 * Double(totalBytes - freeBytes) / Double(totalBytes) : 0
+        totalBytes > 0
+            ? 100.0 * Double(appBytes + wiredBytes + compressedBytes) / Double(totalBytes)
+            : 0
     }
 }
 

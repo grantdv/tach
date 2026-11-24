@@ -25,9 +25,10 @@ final class CPUSampler {
         let typed = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: host_cpu_load_info.self)
         let ticks: [(busy: UInt64, idle: UInt64)] = (0..<Int(cpuCount)).map { i in
             let t = typed[i]
-            // user, system, nice, idle
-            let busy = UInt64(t.cpu_ticks.0) + UInt64(t.cpu_ticks.1) + UInt64(t.cpu_ticks.2)
-            return (busy, UInt64(t.cpu_ticks.3))
+            // cpu_ticks order (CPU_STATE_* in mach/machine.h):
+            // user(0), system(1), idle(2), nice(3)
+            let busy = UInt64(t.cpu_ticks.0) + UInt64(t.cpu_ticks.1) + UInt64(t.cpu_ticks.3)
+            return (busy, UInt64(t.cpu_ticks.2))
         }
         defer { lastTicks = ticks }
 

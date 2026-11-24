@@ -45,7 +45,7 @@ final class MemorySampler {
         let ps = pageSize
         return MemoryStat(
             totalBytes: totalBytes,
-            freeBytes: UInt64(stats.free_count) * ps,
+            appBytes: UInt64(stats.internal_page_count) * ps,   // anonymous = "App Memory"
             wiredBytes: UInt64(stats.wire_count) * ps,
             compressedBytes: UInt64(stats.compressor_page_count) * ps,
             swapBytes: ok ? swap.xsu_used : 0
