@@ -24,7 +24,8 @@ final class NetworkSampler {
     private var names: [String: String]?   // bsd name → local name
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // bsd names, current display order
-    private let maxRows = 3
+    private var lastActive: [String: Date] = [:]   // bsd name → last nonzero tick
+    private let inactiveGrace: TimeInterval = 10   // keep a row for 10 s after it goes quiet
 
     private func localNames() -> [String: String] {
         if let cached = names { return cached }
@@ -91,10 +92,19 @@ final class NetworkSampler {
         // Store the combined 64-bit view for the next tick.
         prev = cur.mapValues { ($0, now) }
 
+        // Show every active interface — no cap. A row lingers for a short
+        // grace period after going quiet so intermittent traffic doesn't
+        // make rows flicker. Totals still cover everything.
+        for s in slices where s.upBps > 0 || s.downBps > 0 {
+            lastActive[s.bsdName] = now
+        }
+        slices = slices.filter { s in
+            if s.upBps > 0 || s.downBps > 0 { return true }
+            guard let t = lastActive[s.bsdName] else { return false }
+            return now.timeIntervalSince(t) <= inactiveGrace
+        }
         guard !slices.isEmpty else { return nil }
         applyStableOrder(&slices, name: { $0.bsdName }, activity: { $0.upBps + $0.downBps }, now: now)
-        // Only the top active interfaces; totals still cover everything.
-        slices = Array(slices.prefix(maxRows))
         return NetStat(upBps: totalUp, downBps: totalDown, slices: slices)
     }
 

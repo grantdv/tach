@@ -23,7 +23,8 @@ final class DiskSampler {
         // keyed by the provider's registry entry ID
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
-    private let maxRows = 3
+    private var lastActive: [String: Date] = [:]   // name → last nonzero tick
+    private let inactiveGrace: TimeInterval = 10   // keep a row for 10 s after it goes quiet
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -72,9 +73,17 @@ final class DiskSampler {
             slices.append(DiskSlice(name: name, readBps: v.r, writeBps: v.w))
         }
 
+        // Show every active disk — no cap. A row lingers for a short grace
+        // period after going quiet so intermittent traffic doesn't flicker.
+        for s in slices where s.readBps > 0 || s.writeBps > 0 {
+            lastActive[s.name] = now
+        }
+        slices = slices.filter { s in
+            if s.readBps > 0 || s.writeBps > 0 { return true }
+            guard let t = lastActive[s.name] else { return false }
+            return now.timeIntervalSince(t) <= inactiveGrace
+        }
         guard !slices.isEmpty else { return nil }
-        // Most active first, but only re-rank every 5 s (see NetworkSampler)
-        // so the rows don't shuffle on every tick.
         if now.timeIntervalSince(lastSort) >= 5 {
             slices.sort { $0.readBps + $0.writeBps > $1.readBps + $1.writeBps }
             lastSort = now
@@ -85,8 +94,6 @@ final class DiskSampler {
             }
         }
         lastOrder = slices.map(\.name)
-        // Only the top active disks; totals still cover everything.
-        slices = Array(slices.prefix(maxRows))
         return DiskStat(readBps: totalR, writeBps: totalW, slices: slices)
     }
 
