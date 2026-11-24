@@ -21,6 +21,8 @@ struct DiskStat: Equatable {
 final class DiskSampler {
     private var prev: [UInt64: (reads: UInt64, writes: UInt64, time: Date)] = [:]
         // keyed by the provider's registry entry ID
+    private var lastSort = Date.distantPast
+    private var lastOrder: [String] = []   // names, current display order
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -70,8 +72,18 @@ final class DiskSampler {
         }
 
         guard !slices.isEmpty else { return nil }
-        // Most active first.
-        slices.sort { $0.readBps + $0.writeBps > $1.readBps + $1.writeBps }
+        // Most active first, but only re-rank every 5 s (see NetworkSampler)
+        // so the rows don't shuffle on every tick.
+        if now.timeIntervalSince(lastSort) >= 5 {
+            slices.sort { $0.readBps + $0.writeBps > $1.readBps + $1.writeBps }
+            lastSort = now
+        } else if !lastOrder.isEmpty {
+            slices.sort {
+                (lastOrder.firstIndex(of: $0.name) ?? .max)
+                    < (lastOrder.firstIndex(of: $1.name) ?? .max)
+            }
+        }
+        lastOrder = slices.map(\.name)
         return DiskStat(readBps: totalR, writeBps: totalW, slices: slices)
     }
 

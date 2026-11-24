@@ -22,6 +22,8 @@ struct NetStat: Equatable {
 final class NetworkSampler {
     private var prev: [String: (bytes: UInt64, time: Date)] = [:]
     private var names: [String: String]?   // bsd name → local name
+    private var lastSort = Date.distantPast
+    private var lastOrder: [String] = []   // bsd names, current display order
 
     private func localNames() -> [String: String] {
         if let cached = names { return cached }
@@ -79,17 +81,33 @@ final class NetworkSampler {
             let down = Double(din) / dt
             totalUp += up
             totalDown += down
-            if up > 0 || down > 0 {
-                slices.append(NetSlice(bsdName: name, localName: localNames()[name] ?? name,
-                                       upBps: up, downBps: down))
-            }
+            // Show every physical interface, even idle ones, so the row
+            // set is stable instead of appearing and disappearing.
+            slices.append(NetSlice(bsdName: name, localName: localNames()[name] ?? name,
+                                   upBps: up, downBps: down))
         }
 
         // Store the combined 64-bit view for the next tick.
         prev = cur.mapValues { ($0, now) }
 
         guard !slices.isEmpty else { return nil }
-        slices.sort { $0.upBps + $0.downBps > $1.upBps + $1.downBps }
+        applyStableOrder(&slices, name: { $0.bsdName }, activity: { $0.upBps + $0.downBps }, now: now)
         return NetStat(upBps: totalUp, downBps: totalDown, slices: slices)
+    }
+
+    /// Re-rank by activity only every 5 s; between passes keep the last
+    /// order (new interfaces land at the bottom) so rows don't dance.
+    private func applyStableOrder<T>(_ slices: inout [T], name: (T) -> String,
+                                     activity: (T) -> Double, now: Date) {
+        if now.timeIntervalSince(lastSort) >= 5 {
+            slices.sort { activity($0) > activity($1) }
+            lastSort = now
+        } else if !lastOrder.isEmpty {
+            slices.sort {
+                (lastOrder.firstIndex(of: name($0)) ?? .max)
+                    < (lastOrder.firstIndex(of: name($1)) ?? .max)
+            }
+        }
+        lastOrder = slices.map(name)
     }
 }
