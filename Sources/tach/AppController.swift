@@ -11,6 +11,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private let ring = RingBuffer()
     private let cpu = CPUSampler()
     private let gpu = GPUSampler()
+    private let net = NetworkSampler()
+    private let disk = DiskSampler()
     private let memory = MemorySampler()
     private let watchdog: Watchdog
     private var heartbeat: Timer?
@@ -80,7 +82,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         // leave the placeholder in place.
         guard let cpuStat = cpu.sample(), let memStat = memory.sample() else { return }
 
-        let sample = Sample(date: Date(), cpu: cpuStat, gpu: gpu.sample().map { GPUStat(overallPct: $0) }, memory: memStat)
+        let sample = Sample(
+            date: Date(),
+            cpu: cpuStat,
+            gpu: gpu.sample().map { GPUStat(overallPct: $0) },
+            net: net.sample(),
+            disk: disk.sample(),
+            memory: memStat
+        )
         ring.push(sample)
 
         let image = MenuBarRenderer.render(sample: sample)
@@ -90,6 +99,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.statusItem.button?.image = image
             self.cpuValueLabel.stringValue = "\(Int(sample.cpu.overallPct.rounded()))%"
             self.gpuValueLabel.stringValue = sample.gpu.map { "\(Int($0.overallPct.rounded()))%" } ?? "—"
+            self.netValueLabel.stringValue = sample.net.map { Self.formatSpeed(up: $0.upBps, down: $0.downBps) } ?? "—"
+            self.diskValueLabel.stringValue = sample.disk.map { "R\(Self.mbs($0.readBps)) W\(Self.mbs($0.writeBps))" } ?? "—"
             self.ramValueLabel.stringValue = "\(Int(sample.memory.usedPct.rounded()))%"
             self.swapValueLabel.stringValue = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
         }
@@ -113,10 +124,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Right column: label x=130 w=32, value x=166 w=56 (right-aligned).
         let y = ["CPU": 46.0, "GPU": 30.0, "Net": 14.0, "Disk": 0.0]
 
-        cpuValueLabel  = label("—", x: 40,  y: y["CPU"]!,  width: 44, right: true)
-        gpuValueLabel  = label("—", x: 40,  y: y["GPU"]!,  width: 44, right: true)
-        netValueLabel  = label("—", x: 40,  y: y["Net"]!,  width: 44, right: true)
-        diskValueLabel = label("—", x: 40,  y: y["Disk"]!, width: 44, right: true)
+        cpuValueLabel  = label("—", x: 40,  y: y["CPU"]!,  width: 76, right: true)
+        gpuValueLabel  = label("—", x: 40,  y: y["GPU"]!,  width: 76, right: true)
+        netValueLabel  = label("—", x: 40,  y: y["Net"]!,  width: 76, right: true)
+        diskValueLabel = label("—", x: 40,  y: y["Disk"]!, width: 76, right: true)
         ramValueLabel  = label("—", x: 166, y: y["CPU"]!,  width: 56, right: true)
         swapValueLabel = label("—", x: 166, y: y["GPU"]!,  width: 56, right: true)
 
@@ -130,6 +141,14 @@ final class AppController: NSObject, NSApplicationDelegate {
             container.addSubview(v)
         }
         return container
+    }
+
+    /// Compact speed formats for the dropdown value cells (≈9 chars max).
+    static func mbs(_ bps: Double) -> String {
+        String(format: "%.1f", bps / 1_000_000)
+    }
+    static func formatSpeed(up: Double, down: Double) -> String {
+        "▲\(mbs(up)) ▼\(mbs(down))"
     }
 
     @objc private func quit() {

@@ -5,6 +5,8 @@ struct Sample: Equatable {
     var date: Date
     var cpu: CPUStat
     var gpu: GPUStat?           // nil if the GPU couldn't be read this tick
+    var net: NetStat?           // nil until the first delta exists
+    var disk: DiskStat?         // nil until the first delta exists
     var memory: MemoryStat
 }
 
