@@ -2,7 +2,7 @@ import Foundation
 import IOKit
 
 struct DiskSlice: Equatable {
-    var name: String             // e.g. "APPLE SSD AP0512Z"
+    var name: String             // e.g. "Samsung T7"
     var readBps: Double          // bytes/sec
     var writeBps: Double
 }
@@ -10,23 +10,23 @@ struct DiskSlice: Equatable {
 struct DiskStat: Equatable {
     var readBps: Double          // summed across all physical disks
     var writeBps: Double
-    var slices: [DiskSlice]      // per-physical-disk breakdown
+    var slices: [DiskSlice]      // per-external-disk breakdown
 }
 
 /// Disk throughput from the IOBlockStorageDriver "Statistics" registry dict.
 ///
 /// Each driver's provider (the IOBlockStorageDevice) is the physical disk;
 /// its "Device Characteristics" dictionary carries a "Product Name" we use
-/// as the display label. Public IOKit only; one registry pass per tick.
+/// as the display label. The aggregate covers every disk; the breakdown
+/// rows list external drives only (USB / Thunderbolt topology), which is
+/// what a user plugging in media drives cares about. Public IOKit only.
 final class DiskSampler {
     private var prev: [UInt64: (reads: UInt64, writes: UInt64, time: Date)] = [:]
         // keyed by the provider's registry entry ID
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
     private var lastActive: [String: Date] = [:]   // name → last nonzero tick
-    private var lifetime: [String: UInt64] = [:]   // name → cumulative bytes this run
-    private var primary: String?                   // always-shown disk (busiest)
-    private let inactiveGrace: TimeInterval = 10   // keep a row for 10 s after it goes quiet
+    private let inactiveGrace: TimeInterval = 10   // keep a row 10 s after it goes quiet
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -36,7 +36,7 @@ final class DiskSampler {
         defer { IOObjectRelease(it) }
 
         // Accumulate raw counters per physical disk.
-        var perDisk: [UInt64: (name: String, reads: UInt64, writes: UInt64)] = [:]
+        var perDisk: [UInt64: (name: String, external: Bool, reads: UInt64, writes: UInt64)] = [:]
 
         while true {
             let svc = IOIteratorNext(it)
@@ -45,8 +45,8 @@ final class DiskSampler {
 
             guard let stats = statistics(for: svc),
                   let disk = physicalDisk(for: svc) else { continue }
-            let entry = perDisk[disk.id] ?? (disk.name, 0, 0)
-            perDisk[disk.id] = (entry.name, entry.reads + stats.reads, entry.writes + stats.writes)
+            let e = perDisk[disk.id] ?? (disk.name, disk.external, 0, 0)
+            perDisk[disk.id] = (e.name, e.external, e.reads + stats.reads, e.writes + stats.writes)
         }
 
         let now = Date()
@@ -56,48 +56,42 @@ final class DiskSampler {
 
         // Delta per provider, collapsing entries with identical names (a
         // phantom duplicate driver sometimes registers twice for one USB disk).
-        var byName: [String: (r: Double, w: Double)] = [:]
+        var byName: [String: (external: Bool, r: Double, w: Double)] = [:]
         for (id, v) in perDisk {
             guard let p = prev[id], now.timeIntervalSince(p.time) > 0,
                   v.reads >= p.reads, v.writes >= p.writes else { continue }
             let dt = now.timeIntervalSince(p.time)
             let r = Double(v.reads - p.reads) / dt
             let w = Double(v.writes - p.writes) / dt
-            let e = byName[v.name] ?? (0.0, 0.0)
-            byName[v.name] = (e.r + r, e.w + w)
-            lifetime[v.name, default: 0] &+= (v.reads - p.reads) + (v.writes - p.writes)
+            let e = byName[v.name] ?? (v.external, 0.0, 0.0)
+            byName[v.name] = (e.external || v.external, e.r + r, e.w + w)
         }
 
+        // Aggregate covers all disks; rows are external-only.
         var totalR = 0.0, totalW = 0.0
         var slices: [DiskSlice] = []
         for (name, v) in byName {
             totalR += v.r
             totalW += v.w
-            slices.append(DiskSlice(name: name, readBps: v.r, writeBps: v.w))
+            if v.external {
+                slices.append(DiskSlice(name: name, readBps: v.r, writeBps: v.w))
+            }
         }
 
-        // The busiest disk (cumulative traffic since launch — in practice
-        // the boot drive) is always shown, even when idle.
-        if let p = primary, !slices.contains(where: { $0.name == p }) {
-            primary = nil                       // it disappeared; re-pick
-        }
-        if primary == nil {
-            primary = slices.filter { lifetime[$0.name, default: 0] > 0 }
-                .max { lifetime[$0.name, default: 0] < lifetime[$1.name, default: 0] }?.name
-        }
-
-        // Show every active disk — no cap. A row lingers for a short grace
-        // period after going quiet so intermittent traffic doesn't flicker.
+        // Show every active external disk — no cap. A row lingers for a
+        // short grace period after going quiet so intermittent traffic
+        // doesn't make rows flicker.
         for s in slices where s.readBps > 0 || s.writeBps > 0 {
             lastActive[s.name] = now
         }
         slices = slices.filter { s in
-            if s.name == primary { return true }
             if s.readBps > 0 || s.writeBps > 0 { return true }
             guard let t = lastActive[s.name] else { return false }
             return now.timeIntervalSince(t) <= inactiveGrace
         }
         guard !slices.isEmpty else { return nil }
+
+        // Most active first, re-ranked every 5 s so rows don't shuffle.
         if now.timeIntervalSince(lastSort) >= 5 {
             slices.sort { $0.readBps + $0.writeBps > $1.readBps + $1.writeBps }
             lastSort = now
@@ -121,7 +115,7 @@ final class DiskSampler {
     }
 
     /// The physical disk behind a driver: its provider in the service plane.
-    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, name: String)? {
+    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, name: String, external: Bool)? {
         var provider: io_registry_entry_t = 0
         guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &provider) == KERN_SUCCESS,
               provider != 0 else { return nil }
@@ -139,6 +133,31 @@ final class DiskSampler {
            let pn = dc["Product Name"] as? String, !pn.isEmpty {
             name = pn
         }
-        return (id, name)
+        return (id, name, isExternal(provider))
+    }
+
+    /// External if any service-plane ancestor is a USB host device/interface
+    /// (Apple Silicon XHCI ports expose no IOUSBHostController class) or is
+    /// Thunderbolt-attached; built-in disks hang off the internal PCIe tree
+    /// and never see those.
+    private func isExternal(_ start: io_registry_entry_t) -> Bool {
+        var node = start
+        var owns = false
+        for _ in 0..<16 {
+            var buf = [CChar](repeating: 0, count: 64)
+            if IOObjectGetClass(node, &buf) == KERN_SUCCESS {
+                let cls = String(cString: buf)
+                if cls.contains("IOUSBHostDevice") || cls.contains("IOUSBHostInterface")
+                    || cls.contains("Thunderbolt") { return true }
+            }
+            var parent: io_registry_entry_t = 0
+            guard IORegistryEntryGetParentEntry(node, kIOServicePlane, &parent) == KERN_SUCCESS,
+                  parent != 0 else { break }
+            if owns { IOObjectRelease(node) }
+            node = parent
+            owns = true
+        }
+        if owns { IOObjectRelease(node) }
+        return false
     }
 }
