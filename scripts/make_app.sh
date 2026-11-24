@@ -3,7 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release
+# Build hard-fails on error. A stale binary is worse than no binary, so
+# never fall through to assembling the .app on a failed build.
+if ! swift build -c release; then
+    echo "ERROR: build failed — dist/Tach.app was NOT updated." >&2
+    exit 1
+fi
 
 APP=dist/Tach.app
 rm -rf "$APP"

@@ -95,41 +95,40 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Pure frame-based layout — no Auto Layout, no NSGridView.
+    /// NSMenu sizes a custom item view from its frame, and a constraint-based
+    /// container resolves to zero (empty dropdown). Fixed coordinates mean
+    /// the layout can never reflow as digits change.
     private func buildStatsGridView() -> NSView {
-        func label(_ s: String, right: Bool = false) -> NSTextField {
+        func label(_ s: String, x: CGFloat, y: CGFloat, width: CGFloat, right: Bool = false) -> NSTextField {
             let f = NSTextField(labelWithString: s)
             f.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            f.frame = NSRect(x: x, y: y, width: width, height: 16)
             if right { f.alignment = .right }
             return f
         }
-        cpuValueLabel = label("—", right: true)
-        gpuValueLabel = label("—", right: true)
-        netValueLabel = label("—", right: true)
-        diskValueLabel = label("—", right: true)
-        ramValueLabel = label("—", right: true)
-        swapValueLabel = label("—", right: true)
 
-        let grid = NSGridView(views: [
-            [label("CPU"), cpuValueLabel, NSGridCell.emptyContentView, label("RAM"), ramValueLabel],
-            [label("GPU"), gpuValueLabel, NSGridCell.emptyContentView, label("Swap"), swapValueLabel],
-            [label("Net"), netValueLabel, NSGridCell.emptyContentView, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
-            [label("Disk"), diskValueLabel, NSGridCell.emptyContentView, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
-        ])
-        grid.rowSpacing = 6
-        grid.columnSpacing = 8
-        grid.column(at: 2).width = 20          // gap between the two columns
-        grid.column(at: 1).width = 48          // fixed value widths: no jitter as digits change
-        grid.column(at: 4).width = 60
+        // Row tops (bottom-up y): CPU 46, GPU 30, Net 14, Disk -2 → use 46/30/14/0.
+        // Left column:  label x=12 w=24, value x=40 w=44 (right-aligned).
+        // Right column: label x=130 w=32, value x=166 w=56 (right-aligned).
+        let y = ["CPU": 46.0, "GPU": 30.0, "Net": 14.0, "Disk": 0.0]
 
-        let container = NSView()
-        container.addSubview(grid)
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            grid.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            grid.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            grid.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            grid.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
-        ])
+        cpuValueLabel  = label("—", x: 40,  y: y["CPU"]!,  width: 44, right: true)
+        gpuValueLabel  = label("—", x: 40,  y: y["GPU"]!,  width: 44, right: true)
+        netValueLabel  = label("—", x: 40,  y: y["Net"]!,  width: 44, right: true)
+        diskValueLabel = label("—", x: 40,  y: y["Disk"]!, width: 44, right: true)
+        ramValueLabel  = label("—", x: 166, y: y["CPU"]!,  width: 56, right: true)
+        swapValueLabel = label("—", x: 166, y: y["GPU"]!,  width: 56, right: true)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: 62))
+        for (name, yPos) in y {
+            container.addSubview(label(name, x: 12, y: yPos, width: 24))
+        }
+        container.addSubview(label("RAM", x: 130, y: y["CPU"]!, width: 32))
+        container.addSubview(label("Swap", x: 130, y: y["GPU"]!, width: 32))
+        for v in [cpuValueLabel, gpuValueLabel, netValueLabel, diskValueLabel, ramValueLabel, swapValueLabel].compactMap({ $0 }) {
+            container.addSubview(v)
+        }
         return container
     }
 
