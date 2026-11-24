@@ -2,9 +2,9 @@ import Foundation
 import SystemConfiguration
 
 struct NetStat: Equatable {
-    var upBps: Double            // bytes/sec on the active interface
+    var upBps: Double            // bytes/sec, summed over all interfaces
     var downBps: Double
-    var bsdName: String          // e.g. "en0"
+    var bsdName: String          // busiest interface, e.g. "en0"
     var localName: String        // e.g. "Wi-Fi"
 }
 
@@ -45,7 +45,9 @@ final class NetworkSampler {
                let data = entry.ifa_data {
                 let cstr = String(cString: cptr)
                 let d = data.assumingMemoryBound(to: if_data.self).pointee
-                if cstr.hasPrefix("en") || cstr.hasPrefix("utun") || cstr.hasPrefix("bridge") {
+                // Physical links only. utun (VPN) duplicates the traffic of
+                // the link it rides on, so summing it would double-count.
+                if cstr.hasPrefix("en") {
                     // Pack the two 32-bit counters into one 64-bit value.
                     cur[cstr] = UInt64(d.ifi_ibytes) | (UInt64(d.ifi_obytes) << 32)
                 }
@@ -54,7 +56,8 @@ final class NetworkSampler {
         }
 
         let now = Date()
-        var best: (bsd: String, up: Double, down: Double, total: UInt64)?
+        var totalUp = 0.0, totalDown = 0.0
+        var busiest: (bsd: String, total: UInt64)?
 
         for (name, packed) in cur {
             let inBytes = packed & 0xFFFF_FFFF
@@ -66,18 +69,20 @@ final class NetworkSampler {
             let din  = inBytes  >= pIn  ? inBytes  - pIn  : 0
             let dout = outBytes >= pOut ? outBytes - pOut : 0
             let dt = now.timeIntervalSince(p.time)
+            totalUp += Double(dout) / dt
+            totalDown += Double(din) / dt
             let total = din + dout
-            if total > 0, best == nil || total > best!.total {
-                best = (name, Double(dout) / dt, Double(din) / dt, total)
+            if total > 0, busiest == nil || total > busiest!.total {
+                busiest = (name, total)
             }
         }
 
         // Store the combined 64-bit view for the next tick.
         prev = cur.mapValues { ($0, now) }
 
-        guard let b = best else { return nil }
+        guard let b = busiest else { return nil }
         let names = localNames()
-        return NetStat(upBps: b.up, downBps: b.down, bsdName: b.bsd,
+        return NetStat(upBps: totalUp, downBps: totalDown, bsdName: b.bsd,
                        localName: names[b.bsd] ?? b.bsd)
     }
 }
