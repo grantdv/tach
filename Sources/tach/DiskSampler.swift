@@ -24,6 +24,8 @@ final class DiskSampler {
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
     private var lastActive: [String: Date] = [:]   // name → last nonzero tick
+    private var lifetime: [String: UInt64] = [:]   // name → cumulative bytes this run
+    private var primary: String?                   // always-shown disk (busiest)
     private let inactiveGrace: TimeInterval = 10   // keep a row for 10 s after it goes quiet
 
     func sample() -> DiskStat? {
@@ -63,6 +65,7 @@ final class DiskSampler {
             let w = Double(v.writes - p.writes) / dt
             let e = byName[v.name] ?? (0.0, 0.0)
             byName[v.name] = (e.r + r, e.w + w)
+            lifetime[v.name, default: 0] &+= (v.reads - p.reads) + (v.writes - p.writes)
         }
 
         var totalR = 0.0, totalW = 0.0
@@ -73,12 +76,23 @@ final class DiskSampler {
             slices.append(DiskSlice(name: name, readBps: v.r, writeBps: v.w))
         }
 
+        // The busiest disk (cumulative traffic since launch — in practice
+        // the boot drive) is always shown, even when idle.
+        if let p = primary, !slices.contains(where: { $0.name == p }) {
+            primary = nil                       // it disappeared; re-pick
+        }
+        if primary == nil {
+            primary = slices.filter { lifetime[$0.name, default: 0] > 0 }
+                .max { lifetime[$0.name, default: 0] < lifetime[$1.name, default: 0] }?.name
+        }
+
         // Show every active disk — no cap. A row lingers for a short grace
         // period after going quiet so intermittent traffic doesn't flicker.
         for s in slices where s.readBps > 0 || s.writeBps > 0 {
             lastActive[s.name] = now
         }
         slices = slices.filter { s in
+            if s.name == primary { return true }
             if s.readBps > 0 || s.writeBps > 0 { return true }
             guard let t = lastActive[s.name] else { return false }
             return now.timeIntervalSince(t) <= inactiveGrace
