@@ -34,6 +34,11 @@ Dropdown:
   in the aggregate). Active-only with a 10 s linger, re-ranked every 5 s.
 - "Launch at Login" toggle, Quit.
 
+## Documentation
+
+- [docs/DESIGN.md](docs/DESIGN.md) — full design rationale, per-metric API
+  choices, Apple Silicon IOKit details, SDK gotchas log, and verification log.
+
 ## Architecture (why it's reliable)
 
 - **Single process, no helper** — no IPC seam to wedge.
