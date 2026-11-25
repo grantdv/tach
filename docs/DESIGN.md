@@ -60,8 +60,19 @@ tracking, so graphs animate live while the dropdown is open.
 
 - Walk `IOBlockStorageDriver` nodes; each driver's **service-plane parent**
   is the physical disk (`IOBlockStorageDevice`).
-- Multiple drivers can hang off one USB disk — collapse by name (sum the
-  counters, then delta) or rows duplicate.
+- **Disk identity** = (name, short serial, port). Display label is
+  `name (serial)`. NVMe name/serial come from the provider's "Device
+  Characteristics"; USB disks report the generic SCSI name
+  "MassStorageClass" — the real name and serial are `USB Product Name` /
+  `USB Serial Number` on the `IOUSBHostDevice` in the chain. The port is
+  the `IOUSBHostDevice` locationID (USB) or the first comma-bearing
+  `IOPCIDevice` bus name (TB, e.g. "pci1987,5012"). Serials are shortened
+  (leading zeros trimmed, last 8 kept). Two identical enclosures get
+  distinct labels because their drives' serials differ.
+- Multiple drivers can hang off one USB disk — collapse by full identity
+  (same name + serial + port = same physical disk; sum the counters, then
+  delta) or rows duplicate. If two rows would still collide (cloned drives
+  sharing a serial), the port token is appended.
 - **External detection** (rows show external only; aggregate always covers
   everything): walk the IOKit *class chain* of the provider looking for
   `IOUSBHostDevice` / `IOUSBHostInterface` (USB), any class containing
