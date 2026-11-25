@@ -7,7 +7,7 @@ import ServiceManagement
 ///   - sampler queue (1 dedicated thread): sample → ring buffer → render image
 ///   - main queue: the ONLY work is assigning the finished image to the button
 ///     (microseconds), beating the watchdog, and updating the menu title.
-final class AppController: NSObject, NSApplicationDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let samplerQueue = DispatchQueue(label: "tach.sampler", qos: .utility)
     private let ring = RingBuffer()
     private let cpu = CPUSampler()
@@ -21,6 +21,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var loginItem: NSMenuItem!
+    private var menuOpen = false
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
     private var gridItem: NSMenuItem!
@@ -76,6 +77,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // so empty sections don't leave stacked separators behind.
         netSeparator = .separator()
         gridItem = statsItem
+        menu.delegate = self
         statusItem.menu = menu
 
         let hb = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -156,9 +158,31 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Rebuilds the plain-text breakdown rows after a separator.
+    /// Keeps the plain-text breakdown rows after a separator in sync.
     /// Plain NSMenuItems (no custom views) — the menu lays these out itself.
+    ///
+    /// While the menu is open (tracking) we never insert or remove items:
+    /// a structural change reflows the menu mid-gesture, which has moved rows
+    /// out from under the user's cursor (and once, into Quit). Open-state
+    /// updates are in-place text changes on existing rows only; the row set
+    /// is reconciled on the next tick with the menu closed.
     private func updateDetail(_ store: inout [NSMenuItem], after separator: NSMenuItem, titles: [String]) {
+        let old = store.map(\.title)
+        guard titles != old else { return }
+
+        if titles.count == old.count {
+            for (item, title) in zip(store, titles) {
+                item.title = title
+                item.attributedTitle = NSAttributedString(
+                    string: title,
+                    attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]
+                )
+            }
+            return
+        }
+
+        guard !menuOpen else { return }   // structural change: wait for menu closed
+
         for item in store { menu.removeItem(item) }
         store.removeAll(keepingCapacity: true)
         if titles.isEmpty {
@@ -271,6 +295,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     static func pad(_ s: String, to width: Int) -> String {
         s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
     }
+
+    // NSMenuDelegate — used only to know whether the dropdown is open, so
+    // structural row changes are deferred out of the user's gesture.
+    func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
     /// SMAppService.mainApp registers the running bundle as a login item.
     /// Failures are shown in the menu title rather than swallowed — a silent
