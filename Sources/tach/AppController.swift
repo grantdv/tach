@@ -21,7 +21,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var loginItem: NSMenuItem!
-    private var aboutItem: NSMenuItem!
+    private var aboutWindow: NSWindow?
     private var menuOpen = false
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
@@ -70,9 +70,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(graphItem)
         diskSeparator = .separator()
         menu.addItem(.separator())
-        aboutItem = NSMenuItem()
-        aboutItem.view = buildAboutView()
-        menu.addItem(aboutItem)
+        menu.addItem(NSMenuItem(title: "About Tach", action: #selector(showAboutWindow), keyEquivalent: ""))
         loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
         menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "Quit Tach", action: #selector(quit), keyEquivalent: "q"))
@@ -305,29 +303,61 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
-    /// About block at the bottom of the dropdown. Deliberately an in-menu
-    /// fixed-frame view instead of a modal NSAlert: a modal loop runs in
-    /// modal-panel run-loop mode, where the watchdog heartbeat timer
-    /// (.common mode) would stop firing — a box left open >5 s would trip
-    /// the self-restart. In-menu, there is no other run-loop mode to
-    /// interfere with anything.
-    private func buildAboutView() -> NSView {
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
-        let width: CGFloat = 232
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 62))
+    /// About window. Deliberately a non-modal window rather than an NSAlert:
+    /// a modal loop runs in modal-panel run-loop mode, where the watchdog
+    /// heartbeat timer (.common mode) would stop firing — a box left open
+    /// >5 s would trip the self-restart. orderFront is non-blocking, so the
+    /// run loop keeps beating while the window sits open.
+    ///
+    /// Created once, retained; re-clicking just brings it forward.
+    @objc private func showAboutWindow() {
+        if aboutWindow == nil { aboutWindow = makeAboutWindow() }
+        NSApp.activate(ignoringOtherApps: true)
+        aboutWindow?.makeKeyAndOrderFront(nil)
+    }
 
-        func line(_ text: String, y: CGFloat, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+    private func makeAboutWindow() -> NSWindow {
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        let osString = ProcessInfo.processInfo.operatingSystemVersionString
+            .replacingOccurrences(of: "Version ", with: "")
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 216),
+            styleMask: [.titled, .closable],
+            backing: .buffered, defer: false)
+        window.title = "About Tach"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        let content = window.contentView!
+
+        func label(_ text: String, y: CGFloat, size: CGFloat,
+                   weight: NSFont.Weight = .regular, color: NSColor = .labelColor) {
             let l = NSTextField(labelWithString: text)
-            l.font = NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+            l.font = NSFont.systemFont(ofSize: size, weight: weight)
             l.textColor = color
-            l.frame = NSRect(x: 12, y: y, width: width - 24, height: 16)
-            container.addSubview(l)
+            l.frame = NSRect(x: 24, y: y, width: 420 - 48, height: size + 8)
+            content.addSubview(l)
         }
 
-        line("Designed and built by Grant.", y: 6, size: 11, weight: .regular, color: .secondaryLabelColor)
-        line("A lightweight menu bar monitor for Apple Silicon.", y: 23, size: 11, weight: .regular, color: .secondaryLabelColor)
-        line("Tach \(version)", y: 41, size: 12, weight: .semibold, color: .labelColor)
-        return container
+        label("Tach \(version)", y: 164, size: 18, weight: .bold)
+        label("A lightweight menu bar system monitor for Apple Silicon.",
+              y: 136, size: 12, color: .secondaryLabelColor)
+        label("Designed and built by Grant.", y: 114, size: 12)
+
+        let sep = NSBox(frame: NSRect(x: 24, y: 94, width: 372, height: 1))
+        sep.boxType = .separator
+        content.addSubview(sep)
+
+        label("Single process — no helpers, no IPC, no modals.",
+              y: 68, size: 11, color: .secondaryLabelColor)
+        label("Stale-value guard + self-watchdog: it recovers, you don't force-quit.",
+              y: 50, size: 11, color: .secondaryLabelColor)
+        label("macOS \(osString) · arm64 · build \(build)",
+              y: 22, size: 11, color: .tertiaryLabelColor)
+
+        window.center()
+        return window
     }
 
     /// SMAppService.mainApp registers the running bundle as a login item.
