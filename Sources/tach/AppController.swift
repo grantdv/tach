@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 /// Owns the status item and the sampling loop.
 ///
@@ -19,6 +20,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
+    private var loginItem: NSMenuItem!
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
     private var gridItem: NSMenuItem!
@@ -66,7 +68,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         menu.addItem(graphItem)
         diskSeparator = .separator()
         menu.addItem(.separator())
+        loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
+        menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "Quit Tach", action: #selector(quit), keyEquivalent: "q"))
+        refreshLoginItemState()
         // netSeparator / diskSeparator are inserted on demand by updateDetail,
         // so empty sections don't leave stacked separators behind.
         netSeparator = .separator()
@@ -265,6 +270,42 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
     static func pad(_ s: String, to width: Int) -> String {
         s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
+    }
+
+    /// SMAppService.mainApp registers the running bundle as a login item.
+    /// Failures are shown in the menu title rather than swallowed — a silent
+    /// "Launch at Login" that doesn't launch is exactly the iStat class of
+    /// bug this app exists to avoid.
+    @objc private func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+            refreshLoginItemState()
+        } catch {
+            loginItem.title = "Launch at Login (failed)"
+            loginItem.toolTip = error.localizedDescription
+        }
+    }
+
+    private func refreshLoginItemState() {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            loginItem.title = "Launch at Login"
+            loginItem.state = .on
+            loginItem.toolTip = nil
+        case .requiresApproval:
+            loginItem.title = "Launch at Login (needs approval in System Settings)"
+            loginItem.state = .off
+            loginItem.toolTip = "Enable it under System Settings → General → Login Items"
+        default:   // .notRegistered, .failed
+            loginItem.title = "Launch at Login"
+            loginItem.state = .off
+            loginItem.toolTip = nil
+        }
     }
 
     @objc private func quit() {
