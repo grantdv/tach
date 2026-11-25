@@ -37,8 +37,6 @@ final class DiskSampler {
         // keyed by the provider's registry entry ID
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
-    private var lastActive: [String: Date] = [:]   // name → last nonzero tick
-    private let inactiveGrace: TimeInterval = 10   // keep a row 10 s after it goes quiet
 
     func sample() -> DiskStat? {
         var it = io_iterator_t()
@@ -97,19 +95,9 @@ final class DiskSampler {
             return DiskSlice(name: name, readBps: e.r, writeBps: e.w)
         }
 
-        // Show every active external disk — no cap. A row lingers for a
-        // short grace period after going quiet so intermittent traffic
-        // doesn't make rows flicker.
-        for s in slices where s.readBps > 0 || s.writeBps > 0 {
-            lastActive[s.name] = now
-        }
-        slices = slices.filter { s in
-            if s.readBps > 0 || s.writeBps > 0 { return true }
-            guard let t = lastActive[s.name] else { return false }
-            return now.timeIntervalSince(t) <= inactiveGrace
-        }
-        // No external rows right now is a normal state (nothing plugged in
-        // or all quiet past the grace period) — still return the aggregate.
+        // Every connected external disk gets a row, idle or not — the menu
+        // mirrors what's plugged in, and the row that's moving tells you
+        // which drive is busy. A row disappears the moment the disk does.
 
         // Most active first, re-ranked every 5 s so rows don't shuffle.
         if now.timeIntervalSince(lastSort) >= 5 {

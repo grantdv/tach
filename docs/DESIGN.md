@@ -113,8 +113,10 @@ Quit Tach
 - Graphs: CPU/RAM fixed 0–100 %; Net/Disk autoscale to the 60 s max,
   floored at 1 MB/s so quiet traffic doesn't amplify noise.
 - Detail rows: monospaced 11 pt, `isEnabled = false`, right-aligned padded
-  titles so widths are constant. Active-only with a 10 s linger; re-ranked
-  every 5 s so rows don't dance at 1 Hz. No row cap.
+  titles so widths are constant. Every connected external disk gets a row,
+  idle or not — the menu mirrors what's plugged in, and the moving row
+  tells you which drive is busy. Re-ranked every 5 s so rows don't dance
+  at 1 Hz. No row cap.
 - Menu bar: `CPU  xx  RAM  xx`, zero-padded monospace; "—" if the sample is
   > 3 s stale.
 
