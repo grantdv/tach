@@ -21,6 +21,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var loginItem: NSMenuItem!
+    private var aboutItem: NSMenuItem!
     private var menuOpen = false
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
@@ -69,6 +70,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(graphItem)
         diskSeparator = .separator()
         menu.addItem(.separator())
+        aboutItem = NSMenuItem()
+        aboutItem.view = buildAboutView()
+        menu.addItem(aboutItem)
         loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
         menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "Quit Tach", action: #selector(quit), keyEquivalent: "q"))
@@ -300,6 +304,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // structural row changes are deferred out of the user's gesture.
     func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
+    /// About block at the bottom of the dropdown. Deliberately an in-menu
+    /// fixed-frame view instead of a modal NSAlert: a modal loop runs in
+    /// modal-panel run-loop mode, where the watchdog heartbeat timer
+    /// (.common mode) would stop firing — a box left open >5 s would trip
+    /// the self-restart. In-menu, there is no other run-loop mode to
+    /// interfere with anything.
+    private func buildAboutView() -> NSView {
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
+        let width: CGFloat = 232
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 62))
+
+        func line(_ text: String, y: CGFloat, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+            let l = NSTextField(labelWithString: text)
+            l.font = NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+            l.textColor = color
+            l.frame = NSRect(x: 12, y: y, width: width - 24, height: 16)
+            container.addSubview(l)
+        }
+
+        line("Designed and built by Grant.", y: 6, size: 11, weight: .regular, color: .secondaryLabelColor)
+        line("A lightweight menu bar monitor for Apple Silicon.", y: 23, size: 11, weight: .regular, color: .secondaryLabelColor)
+        line("Tach \(version)", y: 41, size: 12, weight: .semibold, color: .labelColor)
+        return container
+    }
 
     /// SMAppService.mainApp registers the running bundle as a login item.
     /// Failures are shown in the menu title rather than swallowed — a silent
