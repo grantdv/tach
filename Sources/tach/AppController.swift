@@ -22,6 +22,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
     private var gridItem: NSMenuItem!
+    private var graphItem: NSMenuItem!
     private var netDetailItems: [NSMenuItem] = []
     private var diskDetailItems: [NSMenuItem] = []
     private var cpuValueLabel: NSTextField!
@@ -30,6 +31,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var diskValueLabel: NSTextField!
     private var ramValueLabel: NSTextField!
     private var swapValueLabel: NSTextField!
+    private var cpuGraph: GraphView!
+    private var ramGraph: GraphView!
+    private var netGraph: GraphView!
+    private var diskGraph: GraphView!
     private static let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
         f.allowedUnits = [.useGB, .useMB]
@@ -56,6 +61,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         let statsItem = NSMenuItem()
         statsItem.view = buildStatsGridView()
         menu.addItem(statsItem)
+        graphItem = NSMenuItem()
+        graphItem.view = buildGraphBlockView()
+        menu.addItem(graphItem)
         diskSeparator = .separator()
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Tach", action: #selector(quit), keyEquivalent: "q"))
@@ -63,7 +71,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // so empty sections don't leave stacked separators behind.
         netSeparator = .separator()
         gridItem = statsItem
-        statusItem.menu = menu   // M2 replaces this with the dropdown window
+        statusItem.menu = menu
 
         let hb = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.watchdog.beat()
@@ -82,7 +90,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func sampleLoop() {
         while true {
             tick()
-            usleep(1_000_000)   // 1 Hz; M2 will add the dropdown-driven fast path
+            usleep(1_000_000)   // 1 Hz — the dropdown reads the same ring, no fast path needed
         }
     }
 
@@ -102,6 +110,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         )
         ring.push(sample)
 
+        // Window arrays for the dropdown graphs. Built here on the sampler
+        // queue: the ring buffer is owned by this queue, so it must not be
+        // read from the main thread. (Four 60-element maps per second.)
+        let hist = ring.ordered
+        let cpuHist = hist.map { $0.cpu.overallPct }
+        let ramHist = hist.map { $0.memory.usedPct }
+        let netHist = hist.map { $0.net.map { $0.upBps + $0.downBps } ?? 0 }
+        let diskHist = hist.map { $0.disk.map { $0.readBps + $0.writeBps } ?? 0 }
+
         let image = MenuBarRenderer.render(sample: sample)
 
         DispatchQueue.main.async { [weak self] in
@@ -113,6 +130,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.diskValueLabel.stringValue = sample.disk.map { "R\(Self.mbs($0.readBps)) W\(Self.mbs($0.writeBps))" } ?? "—"
             self.ramValueLabel.stringValue = "\(Int(sample.memory.usedPct.rounded()))%"
             self.swapValueLabel.stringValue = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
+            self.cpuGraph.values = cpuHist
+            self.ramGraph.values = ramHist
+            self.netGraph.values = netHist
+            self.diskGraph.values = diskHist
 
             // Breakdown rows (hidden entirely when there is no data).
             self.updateDetail(&self.netDetailItems, after: self.netSeparator,
@@ -143,10 +164,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         if !menu.items.contains(where: { $0 === separator }) {
             if separator === netSeparator {
-                menu.insertItem(separator, at: menu.index(of: gridItem) + 1)
+                menu.insertItem(separator, at: menu.index(of: graphItem) + 1)
             } else {
                 // Disk rows go after the last net row (or after the net sep).
-                var anchor: NSMenuItem = gridItem
+                var anchor: NSMenuItem = graphItem
                 if let last = netDetailItems.last { anchor = last }
                 else if menu.items.contains(where: { $0 === netSeparator }) { anchor = netSeparator }
                 menu.insertItem(separator, at: menu.index(of: anchor) + 1)
@@ -200,6 +221,38 @@ final class AppController: NSObject, NSApplicationDelegate {
         for v in [cpuValueLabel, gpuValueLabel, netValueLabel, diskValueLabel, ramValueLabel, swapValueLabel].compactMap({ $0 }) {
             container.addSubview(v)
         }
+        return container
+    }
+
+    /// Four 60 s graphs: CPU and RAM on a fixed 0–100 % scale, Net and Disk
+    /// autoscaled to the window maximum (floored at 1 MB/s so quiet traffic
+    /// doesn't amplify noise). Same fixed-frame discipline as the grid.
+    private func buildGraphBlockView() -> NSView {
+        let rowH: CGFloat = 28, gap: CGFloat = 6, pad: CGFloat = 8
+        let width: CGFloat = 232
+        let graphX: CGFloat = 44, graphW: CGFloat = width - graphX - 12
+        let height = pad * 2 + rowH * 4 + gap * 3
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
+        func row(_ title: String, y: CGFloat) -> GraphView {
+            let l = NSTextField(labelWithString: title)
+            l.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            l.frame = NSRect(x: 12, y: y + (rowH - 16) / 2, width: 28, height: 16)
+            container.addSubview(l)
+            let g = GraphView(frame: NSRect(x: graphX, y: y, width: graphW, height: rowH))
+            container.addSubview(g)
+            return g
+        }
+
+        // Top → bottom: CPU, RAM, Net, Disk (non-flipped: larger y = higher).
+        cpuGraph = row("CPU", y: pad + 3 * (rowH + gap))
+        ramGraph = row("RAM", y: pad + 2 * (rowH + gap))
+        netGraph = row("Net", y: pad + (rowH + gap))
+        diskGraph = row("Disk", y: pad)
+        cpuGraph.fixedScale = 100
+        ramGraph.fixedScale = 100
+        netGraph.scaleFloor = 1_000_000
+        diskGraph.scaleFloor = 1_000_000
         return container
     }
 
