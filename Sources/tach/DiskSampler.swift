@@ -89,7 +89,8 @@ final class DiskSampler {
             guard let t = lastActive[s.name] else { return false }
             return now.timeIntervalSince(t) <= inactiveGrace
         }
-        guard !slices.isEmpty else { return nil }
+        // No external rows right now is a normal state (nothing plugged in
+        // or all quiet past the grace period) — still return the aggregate.
 
         // Most active first, re-ranked every 5 s so rows don't shuffle.
         if now.timeIntervalSince(lastSort) >= 5 {
