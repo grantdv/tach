@@ -64,12 +64,23 @@ tracking, so graphs animate live while the dropdown is open.
   counters, then delta) or rows duplicate.
 - **External detection** (rows show external only; aggregate always covers
   everything): walk the IOKit *class chain* of the provider looking for
-  `IOUSBHostDevice` / `IOUSBHostInterface` (USB) or any class containing
-  `Thunderbolt`. Internal NVMe hangs off `AppleANS3CGv2Controller`; the SD
-  slot off `IOPCIDevice`/`ApplePCIEHostBridge` — neither matches.
+  `IOUSBHostDevice` / `IOUSBHostInterface` (USB), any class containing
+  `Thunderbolt`, or `ApplePCIECHostBridge` (Thunderbolt NVMe, see below).
+  Internal NVMe hangs off `AppleANS3CGv2Controller`; the SD slot off
+  `IOPCIDevice`/`ApplePCIEHostBridge` (note: `ApplePCIEHostBridge` is the
+  *internal* PCIe host bridge — the TB one has an extra `C`:
+  `ApplePCIECHostBridge`) — neither matches.
 - **Gotcha (Apple Silicon M4):** `IOUSBHostController` does NOT appear in the
   IOKit class chain. XHCI ports are `AppleUSB30XHCIARMPort`. Key on
   `IOUSBHostDevice`/`IOUSBHostInterface` instead.
+- **Gotcha (Thunderbolt NVMe):** a TB3 NVMe enclosure presents as a plain
+  PCIe device — `IONVMeBlockStorageDevice → IONVMeController → IOPCIDevice →
+  IOPCI2PCIBridge → … → ApplePCIECHostBridge → AppleT8122PCIeC`. No
+  `Thunderbolt` class appears anywhere in the service-plane chain, so the
+  first gotcha's markers miss it entirely. `ApplePCIECHostBridge` is the
+  reliable TB marker: built-in disks never sit under it. Caught live: a new
+  TB NVMe drive (registry Product Name "PCIe SSD") was classified internal
+  and showed only in the aggregate; adding the marker fixed it.
 - `IODiskName` does not exist on this OS.
 - An empty external row list is a **valid state** (no drives plugged in):
   the sampler still returns the aggregate. Only a genuine IOKit failure

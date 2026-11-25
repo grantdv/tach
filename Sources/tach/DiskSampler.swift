@@ -138,9 +138,12 @@ final class DiskSampler {
     }
 
     /// External if any service-plane ancestor is a USB host device/interface
-    /// (Apple Silicon XHCI ports expose no IOUSBHostController class) or is
-    /// Thunderbolt-attached; built-in disks hang off the internal PCIe tree
-    /// and never see those.
+    /// (Apple Silicon XHCI ports expose no IOUSBHostController class), or is
+    /// Thunderbolt-attached. TB NVMe enclosures present as plain PCIe devices
+    /// with no "Thunderbolt" class in the chain — the marker is
+    /// ApplePCIECHostBridge (the TB3 PCIe host bridge, under
+    /// AppleT8122PCIeC), which built-in disks never see: the internal NVMe
+    /// and SD slot hang off AppleT6030PCIe / ApplePCIEHostBridge instead.
     private func isExternal(_ start: io_registry_entry_t) -> Bool {
         var node = start
         var owns = false
@@ -149,7 +152,7 @@ final class DiskSampler {
             if IOObjectGetClass(node, &buf) == KERN_SUCCESS {
                 let cls = String(cString: buf)
                 if cls.contains("IOUSBHostDevice") || cls.contains("IOUSBHostInterface")
-                    || cls.contains("Thunderbolt") { return true }
+                    || cls.contains("Thunderbolt") || cls.contains("ApplePCIECHostBridge") { return true }
             }
             var parent: io_registry_entry_t = 0
             guard IORegistryEntryGetParentEntry(node, kIOServicePlane, &parent) == KERN_SUCCESS,
