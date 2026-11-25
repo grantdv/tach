@@ -73,14 +73,15 @@ tracking, so graphs animate live while the dropdown is open.
   (same name + serial + port = same physical disk; sum the counters, then
   delta) or rows duplicate. If two rows would still collide (cloned drives
   sharing a serial), the port token is appended.
-- **External detection** (rows show external only; aggregate always covers
-  everything): walk the IOKit *class chain* of the provider looking for
-  `IOUSBHostDevice` / `IOUSBHostInterface` (USB), any class containing
-  `Thunderbolt`, or `ApplePCIECHostBridge` (Thunderbolt NVMe, see below).
-  Internal NVMe hangs off `AppleANS3CGv2Controller`; the SD slot off
-  `IOPCIDevice`/`ApplePCIEHostBridge` (note: `ApplePCIEHostBridge` is the
-  *internal* PCIe host bridge — the TB one has an extra `C`:
-  `ApplePCIECHostBridge`) — neither matches.
+- **External detection** (reference — rows now show *all* disks, but this
+  is how you tell internal from external if it's ever needed): walk the
+  IOKit *class chain* of the provider looking for `IOUSBHostDevice` /
+  `IOUSBHostInterface` (USB), any class containing `Thunderbolt`, or
+  `ApplePCIECHostBridge` (Thunderbolt NVMe, see below). Internal NVMe hangs
+  off `AppleANS3CGv2Controller`; the SD slot off `IOPCIDevice`/
+  `ApplePCIEHostBridge` (note: `ApplePCIEHostBridge` is the *internal* PCIe
+  host bridge — the TB one has an extra `C`: `ApplePCIECHostBridge`) —
+  neither matches.
 - **Gotcha (Apple Silicon M4):** `IOUSBHostController` does NOT appear in the
   IOKit class chain. XHCI ports are `AppleUSB30XHCIARMPort`. Key on
   `IOUSBHostDevice`/`IOUSBHostInterface` instead.
@@ -93,9 +94,8 @@ tracking, so graphs animate live while the dropdown is open.
   TB NVMe drive (registry Product Name "PCIe SSD") was classified internal
   and showed only in the aggregate; adding the marker fixed it.
 - `IODiskName` does not exist on this OS.
-- An empty external row list is a **valid state** (no drives plugged in):
-  the sampler still returns the aggregate. Only a genuine IOKit failure
-  returns nil.
+- A row list with only the internal disk is a **normal state** (nothing
+  external plugged in). Only a genuine IOKit failure returns nil.
 
 ## Menu layout (fixed-frame, no Auto Layout)
 
@@ -104,7 +104,7 @@ tracking, so graphs animate live while the dropdown is open.
            GPU xx | Swap xx     RAM, Swap (right col)
 [graphs: CPU / RAM / Net / Disk]  4 × 28 pt, 60 s window
 [net rows]  per en* interface
-[disk rows] per external drive
+[disk rows] per disk (internal + external)
 [—]
 Launch at Login
 Quit Tach
@@ -113,9 +113,9 @@ Quit Tach
 - Graphs: CPU/RAM fixed 0–100 %; Net/Disk autoscale to the 60 s max,
   floored at 1 MB/s so quiet traffic doesn't amplify noise.
 - Detail rows: monospaced 11 pt, `isEnabled = false`, right-aligned padded
-  titles so widths are constant. Every connected external disk gets a row,
-  idle or not — the menu mirrors what's plugged in, and the moving row
-  tells you which drive is busy. Re-ranked every 5 s so rows don't dance
+  titles so widths are constant. Every disk gets a row — internal and
+  external, idle or busy — so the menu shows where all the IO is going.
+  Re-ranked every 5 s so rows don't dance
   at 1 Hz. No row cap.
 - Menu bar: `CPU  xx  RAM  xx`, zero-padded monospace; "—" if the sample is
   > 3 s stale.
@@ -171,8 +171,8 @@ open dist/Tach.app
 - RAM matches Activity Monitor's "Memory Used". ✅
 - GPU live on M-series (AGXAcceleratorG15X). ✅
 - Net aggregate = sum of `en*`; per-interface rows with real names. ✅
-- Disk aggregate covers all disks; rows external-only (internal NVMe + SD
-  excluded). ✅
+- Disk aggregate covers all disks; every disk gets a row (internal +
+  external, idle or busy). ✅
 - Duplicate USB drivers collapse correctly. ✅
 - Sleep/wake: process survives lid close; values resume live. ✅
 - Login item registers; OS reports `.enabled` (checkmark). ✅

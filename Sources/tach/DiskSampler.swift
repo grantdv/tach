@@ -10,7 +10,7 @@ struct DiskSlice: Equatable {
 struct DiskStat: Equatable {
     var readBps: Double          // summed across all physical disks
     var writeBps: Double
-    var slices: [DiskSlice]      // per-external-disk breakdown
+    var slices: [DiskSlice]      // per-disk breakdown (internal + external)
 }
 
 /// Per-physical-disk identity: name + short serial + port position.
@@ -29,9 +29,9 @@ private struct DiskKey: Hashable {
 /// Each driver's provider (the IOBlockStorageDevice) is the physical disk.
 /// Display label: product name plus short serial (NVMe "Device
 /// Characteristics" or the USB device descriptor — USB's "MassStorageClass"
-/// SCSI name is generic, the real name is the USB Product Name). The
-/// aggregate covers every disk; the breakdown rows list external drives
-/// only (USB / Thunderbolt topology). Public IOKit only.
+/// SCSI name is generic, the real name is the USB Product Name). Every
+/// disk gets a row — internal and external, idle or busy — so the menu
+/// shows where all the IO is going. Public IOKit only.
 final class DiskSampler {
     private var prev: [UInt64: (reads: UInt64, writes: UInt64, time: Date)] = [:]
         // keyed by the provider's registry entry ID
@@ -46,7 +46,7 @@ final class DiskSampler {
         defer { IOObjectRelease(it) }
 
         // Accumulate raw counters per physical disk.
-        var perDisk: [UInt64: (key: DiskKey, external: Bool, reads: UInt64, writes: UInt64)] = [:]
+        var perDisk: [UInt64: (key: DiskKey, reads: UInt64, writes: UInt64)] = [:]
 
         while true {
             let svc = IOIteratorNext(it)
@@ -55,8 +55,8 @@ final class DiskSampler {
 
             guard let stats = statistics(for: svc),
                   let disk = physicalDisk(for: svc) else { continue }
-            let e = perDisk[disk.id] ?? (disk.key, disk.external, 0, 0)
-            perDisk[disk.id] = (e.key, e.external, e.reads + stats.reads, e.writes + stats.writes)
+            let e = perDisk[disk.id] ?? (disk.key, 0, 0)
+            perDisk[disk.id] = (e.key, e.reads + stats.reads, e.writes + stats.writes)
         }
 
         let now = Date()
@@ -67,37 +67,33 @@ final class DiskSampler {
         // Delta per provider, collapsing entries with identical identity
         // (a phantom duplicate driver sometimes registers twice for one
         // USB disk — same name, serial and port, so it folds here).
-        var byKey: [DiskKey: (external: Bool, r: Double, w: Double)] = [:]
+        var byKey: [DiskKey: (r: Double, w: Double)] = [:]
         for (id, v) in perDisk {
             guard let p = prev[id], now.timeIntervalSince(p.time) > 0,
                   v.reads >= p.reads, v.writes >= p.writes else { continue }
             let dt = now.timeIntervalSince(p.time)
             let r = Double(v.reads - p.reads) / dt
             let w = Double(v.writes - p.writes) / dt
-            let e = byKey[v.key] ?? (v.external, 0.0, 0.0)
-            byKey[v.key] = (e.external || v.external, e.r + r, e.w + w)
+            let e = byKey[v.key] ?? (0.0, 0.0)
+            byKey[v.key] = (e.r + r, e.w + w)
         }
 
-        // Aggregate covers all disks; rows are external-only.
+        // Every disk gets a row — internal and external, idle or busy.
         var totalR = 0.0, totalW = 0.0
-        var ext: [(key: DiskKey, r: Double, w: Double)] = []
+        var entries: [(key: DiskKey, r: Double, w: Double)] = []
         for (key, v) in byKey {
             totalR += v.r
             totalW += v.w
-            if v.external { ext.append((key, v.r, v.w)) }
+            entries.append((key, v.r, v.w))
         }
         // Cloned drives can share name and serial; if two rows would be
         // indistinguishable, disambiguate by port position.
         var counts: [String: Int] = [:]
-        for e in ext { counts[e.key.display, default: 0] += 1 }
-        var slices: [DiskSlice] = ext.map { e in
+        for e in entries { counts[e.key.display, default: 0] += 1 }
+        var slices: [DiskSlice] = entries.map { e in
             let name = counts[e.key.display]! > 1 ? "\(e.key.display) [\(e.key.port)]" : e.key.display
             return DiskSlice(name: name, readBps: e.r, writeBps: e.w)
         }
-
-        // Every connected external disk gets a row, idle or not — the menu
-        // mirrors what's plugged in, and the row that's moving tells you
-        // which drive is busy. A row disappears the moment the disk does.
 
         // Most active first, re-ranked every 5 s so rows don't shuffle.
         if now.timeIntervalSince(lastSort) >= 5 {
@@ -123,10 +119,10 @@ final class DiskSampler {
     }
 
     /// The physical disk behind a driver: its provider in the service plane,
-    /// with full identity. One chain walk collects the external markers,
-    /// the USB device identity (real product name + serial — the SCSI layer
-    /// only sees the generic "MassStorageClass"), and the PCIe port position.
-    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, key: DiskKey, external: Bool)? {
+    /// with full identity. One chain walk collects the USB device identity
+    /// (real product name + serial — the SCSI layer only sees the generic
+    /// "MassStorageClass") and the PCIe port position.
+    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, key: DiskKey)? {
         var provider: io_registry_entry_t = 0
         guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &provider) == KERN_SUCCESS,
               provider != 0 else { return nil }
@@ -143,22 +139,11 @@ final class DiskSampler {
             if let sn = dc["Serial Number"] as? String { serial = Self.shortenSerial(sn) }
         }
 
-        var external = false
         var port = ""
         var node = provider
         var owns = false
         for _ in 0..<16 {
             let cls = Self.className(node)
-            if cls.contains("IOUSBHostDevice") || cls.contains("IOUSBHostInterface")
-                || cls.contains("Thunderbolt") || cls.contains("ApplePCIECHostBridge") {
-                // External: USB host device/interface (Apple Silicon XHCI
-                // ports expose no IOUSBHostController class), or
-                // Thunderbolt — TB NVMe enclosures present as plain PCIe
-                // with no "Thunderbolt" class; the marker is
-                // ApplePCIECHostBridge (TB3 PCIe host bridge under
-                // AppleT8122PCIeC), which built-in disks never see.
-                external = true
-            }
             if cls == "IOUSBHostDevice", port.isEmpty {
                 let p = registryProps(node)
                 if let pn = p["USB Product Name"] as? String, !pn.isEmpty { name = pn }
@@ -186,7 +171,7 @@ final class DiskSampler {
         }
         if owns { IOObjectRelease(node) }
 
-        return (id, DiskKey(name: name, serial: serial, port: port), external)
+        return (id, DiskKey(name: name, serial: serial, port: port))
     }
 
     private static func className(_ node: io_registry_entry_t) -> String {
