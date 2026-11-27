@@ -85,6 +85,13 @@ tracking, so graphs animate live while the dropdown is open.
 - **Gotcha (Apple Silicon M4):** `IOUSBHostController` does NOT appear in the
   IOKit class chain. XHCI ports are `AppleUSB30XHCIARMPort`. Key on
   `IOUSBHostDevice`/`IOUSBHostInterface` instead.
+- **Identity is cached per provider ID** (perf): the chain walk + property
+  dumps are only run when a provider ID appears for the first time; steady
+  state is iterator + `Statistics` read per driver. A 5 s `sample` profile
+  showed the per-tick walk was ~64% of tick CPU (21 of 33 tick samples in
+  `IORegistryEntryCreateCFProperties`); after the cache, disk is 4 of ~16.
+  Cache is pruned against the IDs seen each tick. Provider IDs are
+  stable for a device's attached lifetime, so a re-plug re-walks.
 - **Gotcha (Thunderbolt NVMe):** a TB3 NVMe enclosure presents as a plain
   PCIe device — `IONVMeBlockStorageDevice → IONVMeController → IOPCIDevice →
   IOPCI2PCIBridge → … → ApplePCIECHostBridge → AppleT8122PCIeC`. No

@@ -34,6 +34,10 @@ private struct DiskKey: Hashable {
 /// shows where all the IO is going. Public IOKit only.
 final class DiskSampler {
     private var prev: [UInt64: (reads: UInt64, writes: UInt64, time: Date)] = [:]
+    // Identity never changes while a disk is attached — cache the expensive
+    // chain walk per provider ID so steady-state ticks are iterator +
+    // counters only. (Profile: the per-tick walk was ~64% of tick CPU.)
+    private var identityCache: [UInt64: DiskKey] = [:]
         // keyed by the provider's registry entry ID
     private var lastSort = Date.distantPast
     private var lastOrder: [String] = []   // names, current display order
@@ -47,16 +51,33 @@ final class DiskSampler {
 
         // Accumulate raw counters per physical disk.
         var perDisk: [UInt64: (key: DiskKey, reads: UInt64, writes: UInt64)] = [:]
+        var seenIDs = Set<UInt64>()
 
         while true {
             let svc = IOIteratorNext(it)
             if svc == 0 { break }
             defer { IOObjectRelease(svc) }
 
-            guard let stats = statistics(for: svc),
-                  let disk = physicalDisk(for: svc) else { continue }
-            let e = perDisk[disk.id] ?? (disk.key, 0, 0)
-            perDisk[disk.id] = (e.key, e.reads + stats.reads, e.writes + stats.writes)
+            guard let stats = statistics(for: svc) else { continue }
+
+            var provider: io_registry_entry_t = 0
+            guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &provider) == KERN_SUCCESS,
+                  provider != 0 else { continue }
+            defer { IOObjectRelease(provider) }
+            var id: UInt64 = 0
+            IORegistryEntryGetRegistryEntryID(provider, &id)
+            seenIDs.insert(id)
+
+            guard let key = identityCache[id] ?? identity(for: provider) else { continue }
+            if identityCache[id] == nil { identityCache[id] = key }
+
+            let e = perDisk[id] ?? (key, 0, 0)
+            perDisk[id] = (key, e.reads + stats.reads, e.writes + stats.writes)
+        }
+
+        // Drop cache entries for disks that are no longer present.
+        for id in identityCache.keys where !seenIDs.contains(id) {
+            identityCache.removeValue(forKey: id)
         }
 
         let now = Date()
@@ -118,20 +139,11 @@ final class DiskSampler {
                 (s["Bytes (Written)"] as? UInt64) ?? 0)
     }
 
-    /// The physical disk behind a driver: its provider in the service plane,
-    /// with full identity. One chain walk collects the USB device identity
-    /// (real product name + serial — the SCSI layer only sees the generic
-    /// "MassStorageClass") and the PCIe port position.
-    private func physicalDisk(for svc: io_registry_entry_t) -> (id: UInt64, key: DiskKey)? {
-        var provider: io_registry_entry_t = 0
-        guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &provider) == KERN_SUCCESS,
-              provider != 0 else { return nil }
-        defer { IOObjectRelease(provider) }
-
-        var id: UInt64 = 0
-        IORegistryEntryGetRegistryEntryID(provider, &id)
-        guard id != 0 else { return nil }
-
+    /// Full identity for a disk provider. One chain walk collects the USB
+    /// device identity (real product name + serial — the SCSI layer only sees
+    /// the generic "MassStorageClass") and the PCIe port position. Expensive
+    /// — call only when a provider ID appears for the first time.
+    private func identity(for provider: io_registry_entry_t) -> DiskKey? {
         var name = "Disk"
         var serial = ""
         if let dc = registryProps(provider)["Device Characteristics"] as? [String: Any] {
@@ -171,7 +183,7 @@ final class DiskSampler {
         }
         if owns { IOObjectRelease(node) }
 
-        return (id, DiskKey(name: name, serial: serial, port: port))
+        return DiskKey(name: name, serial: serial, port: port)
     }
 
     private static func className(_ node: io_registry_entry_t) -> String {

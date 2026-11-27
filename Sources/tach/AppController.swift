@@ -23,6 +23,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loginItem: NSMenuItem!
     private var aboutWindow: NSWindow?
     private var menuOpen = false
+    // Last values actually drawn in the bar + dropdown. The whole display is
+    // a pure function of these six strings (graph window tails are the same
+    // values), so an unchanged set means an unchanged screen — skip the
+    // image set + label updates, the app's biggest system-side cost (CA
+    // display pass + status-item XPC).
+    private var lastShownStrings: (String, String, String, String, String, String)?
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
     private var gridItem: NSMenuItem!
@@ -128,17 +134,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let netHist = hist.map { $0.net.map { $0.upBps + $0.downBps } ?? 0 }
         let diskHist = hist.map { $0.disk.map { $0.readBps + $0.writeBps } ?? 0 }
 
+        let cpuStr = "\(Int(sample.cpu.overallPct.rounded()))%"
+        let gpuStr = sample.gpu.map { "\(Int($0.overallPct.rounded()))%" } ?? "—"
+        let netStr = sample.net.map { Self.formatSpeed(up: $0.upBps, down: $0.downBps) } ?? "—"
+        let diskStr = sample.disk.map { "R\(Self.mbs($0.readBps)) W\(Self.mbs($0.writeBps))" } ?? "—"
+        let ramStr = "\(Int(sample.memory.usedPct.rounded()))%"
+        let swapStr = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
+        let shown = (cpuStr, gpuStr, netStr, diskStr, ramStr, swapStr)
+
         let image = MenuBarRenderer.render(sample: sample)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if let last = self.lastShownStrings, last == shown { return }
+            self.lastShownStrings = shown
             self.statusItem.button?.image = image
-            self.cpuValueLabel.stringValue = "\(Int(sample.cpu.overallPct.rounded()))%"
-            self.gpuValueLabel.stringValue = sample.gpu.map { "\(Int($0.overallPct.rounded()))%" } ?? "—"
-            self.netValueLabel.stringValue = sample.net.map { Self.formatSpeed(up: $0.upBps, down: $0.downBps) } ?? "—"
-            self.diskValueLabel.stringValue = sample.disk.map { "R\(Self.mbs($0.readBps)) W\(Self.mbs($0.writeBps))" } ?? "—"
-            self.ramValueLabel.stringValue = "\(Int(sample.memory.usedPct.rounded()))%"
-            self.swapValueLabel.stringValue = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
+            self.cpuValueLabel.stringValue = cpuStr
+            self.gpuValueLabel.stringValue = gpuStr
+            self.netValueLabel.stringValue = netStr
+            self.diskValueLabel.stringValue = diskStr
+            self.ramValueLabel.stringValue = ramStr
+            self.swapValueLabel.stringValue = swapStr
             self.cpuGraph.values = cpuHist
             self.ramGraph.values = ramHist
             self.netGraph.values = netHist
