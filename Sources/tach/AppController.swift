@@ -29,6 +29,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // image set + label updates, the app's biggest system-side cost (CA
     // display pass + status-item XPC).
     private var lastShownStrings: (String, String, String, String, String, String)?
+    private var lastShownConfig: BarConfig?
+
+    // Menu bar customization (issue #1). Mutated on main (menu actions),
+    // read on the sampler queue (tick) — lock-guarded. The submenu structure
+    // is built once; only checkmark states ever change, which is safe even
+    // while the menu is open.
+    private var barConfig = BarConfig.load()
+    private let barConfigLock = NSLock()
+    private var barMenuShowCPU: NSMenuItem!
+    private var barMenuShowGPU: NSMenuItem!
+    private var barMenuShowRAM: NSMenuItem!
+    private var barMenuColorCPU: NSMenu!
+    private var barMenuColorGPU: NSMenu!
+    private var barMenuColorRAM: NSMenu!
     private var netSeparator: NSMenuItem!
     private var diskSeparator: NSMenuItem!
     private var gridItem: NSMenuItem!
@@ -76,6 +90,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(graphItem)
         diskSeparator = .separator()
         menu.addItem(.separator())
+
+        // Menu bar customization (issue #1): which metrics show and their
+        // colors. Static structure — see barConfig notes above.
+        let barMenu = NSMenu(title: "Menu Bar")
+        barMenuShowCPU = NSMenuItem(title: "Show CPU", action: #selector(toggleShowCPU), keyEquivalent: "")
+        barMenuShowGPU = NSMenuItem(title: "Show GPU", action: #selector(toggleShowGPU), keyEquivalent: "")
+        barMenuShowRAM = NSMenuItem(title: "Show RAM", action: #selector(toggleShowRAM), keyEquivalent: "")
+        for item in [barMenuShowCPU!, barMenuShowGPU!, barMenuShowRAM!] {
+            item.target = self
+            barMenu.addItem(item)
+        }
+        barMenu.addItem(.separator())
+        barMenuColorCPU = addColorSubmenu(to: barMenu, title: "CPU color")
+        barMenuColorGPU = addColorSubmenu(to: barMenu, title: "GPU color")
+        barMenuColorRAM = addColorSubmenu(to: barMenu, title: "RAM color")
+        let barItem = NSMenuItem(title: "Menu Bar", action: nil, keyEquivalent: "")
+        barItem.submenu = barMenu
+        menu.addItem(barItem)
+
         menu.addItem(NSMenuItem(title: "About Tach", action: #selector(showAboutWindow), keyEquivalent: ""))
         loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
         menu.addItem(loginItem)
@@ -142,12 +175,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let swapStr = Self.byteFormatter.string(fromByteCount: Int64(sample.memory.swapBytes))
         let shown = (cpuStr, gpuStr, netStr, diskStr, ramStr, swapStr)
 
-        let image = MenuBarRenderer.render(sample: sample)
+        let image = MenuBarRenderer.render(sample: sample, config: self.lockedBarConfig())
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let last = self.lastShownStrings, last == shown { return }
+            // A config change (visibility/color) also requires a re-render
+            // even when every displayed string is unchanged.
+            let cfg = self.lockedBarConfig()
+            if let last = self.lastShownStrings, last == shown, self.lastShownConfig == cfg { return }
             self.lastShownStrings = shown
+            self.lastShownConfig = cfg
             self.statusItem.button?.image = image
             self.cpuValueLabel.stringValue = cpuStr
             self.gpuValueLabel.stringValue = gpuStr
@@ -316,7 +353,81 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // NSMenuDelegate — used only to know whether the dropdown is open, so
     // structural row changes are deferred out of the user's gesture.
-    func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
+        refreshBarMenuState()
+    }
+
+    // MARK: - Menu bar customization (issue #1)
+
+    private func lockedBarConfig() -> BarConfig {
+        barConfigLock.lock()
+        defer { barConfigLock.unlock() }
+        return barConfig
+    }
+
+    private func setBarConfig(_ transform: (inout BarConfig) -> Void) {
+        barConfigLock.lock()
+        transform(&barConfig)
+        barConfig.save()
+        barConfigLock.unlock()
+        refreshBarMenuState()
+    }
+
+    @objc private func toggleShowCPU() { toggleBarMetric(\.showCPU, item: barMenuShowCPU) }
+    @objc private func toggleShowGPU() { toggleBarMetric(\.showGPU, item: barMenuShowGPU) }
+    @objc private func toggleShowRAM() { toggleBarMetric(\.showRAM, item: barMenuShowRAM) }
+
+    /// Flip one metric's visibility. The last visible metric can't be hidden
+    /// — an empty menu bar slot is worse than a stubborn checkbox.
+    private func toggleBarMetric(_ keyPath: WritableKeyPath<BarConfig, Bool>, item: NSMenuItem) {
+        let cfg = lockedBarConfig()
+        let visibleCount = [cfg.showCPU, cfg.showGPU, cfg.showRAM].filter { $0 }.count
+        if cfg[keyPath: keyPath] && visibleCount == 1 { return }
+        setBarConfig { $0[keyPath: keyPath].toggle() }
+    }
+
+    @objc private func chooseColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        switch sender.menu?.title {
+        case "CPU color": setBarConfig { $0.cpuColor = key }
+        case "GPU color": setBarConfig { $0.gpuColor = key }
+        case "RAM color": setBarConfig { $0.ramColor = key }
+        default: break
+        }
+    }
+
+    /// "CPU color ▸"-style submenu: Default + the fixed palette. The palette
+    /// key rides in representedObject (titles are capitalized for display).
+    private func addColorSubmenu(to parent: NSMenu, title: String) -> NSMenu {
+        let submenu = NSMenu(title: title)
+        let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        holder.submenu = submenu
+        parent.addItem(holder)
+        for key in BarConfig.paletteKeys {
+            let item = NSMenuItem(title: key.capitalized, action: #selector(chooseColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
+    private func refreshBarMenuState() {
+        let cfg = lockedBarConfig()
+        barMenuShowCPU.state = cfg.showCPU ? .on : .off
+        barMenuShowGPU.state = cfg.showGPU ? .on : .off
+        barMenuShowRAM.state = cfg.showRAM ? .on : .off
+        markColorItem(in: barMenuColorCPU, matching: cfg.cpuColor)
+        markColorItem(in: barMenuColorGPU, matching: cfg.gpuColor)
+        markColorItem(in: barMenuColorRAM, matching: cfg.ramColor)
+    }
+
+    private func markColorItem(in submenu: NSMenu, matching key: String) {
+        for item in submenu.items {
+            item.state = (item.representedObject as? String == key) ? .on : .off
+        }
+    }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
     /// About window. Deliberately a non-modal window rather than an NSAlert:
