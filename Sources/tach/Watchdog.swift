@@ -35,6 +35,14 @@ final class Watchdog {
         }
     }
 
+    /// Main loop is beating, but the status item has left the menu bar
+    /// (FrontBoard scene-creation failure — usually right after a display
+    /// change). The process is healthy; the UI is not. No in-place recovery
+    /// exists, so restart immediately.
+    func reportItemLost() {
+        relaunch()
+    }
+
     private func relaunch() {
         let arg0 = CommandLine.arguments.first ?? "tach"
         let path: String

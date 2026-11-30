@@ -17,6 +17,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let memory = MemorySampler()
     private let watchdog: Watchdog
     private var heartbeat: Timer?
+    private var itemLostSince: CFAbsoluteTime?
 
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
@@ -122,7 +123,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         let hb = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            self?.watchdog.beat()
+            guard let self else { return }
+            self.watchdog.beat()
+            self.checkStatusItemAlive()
         }
         hb.tolerance = 0.05
         RunLoop.main.add(hb, forMode: .common)
@@ -431,6 +434,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
     /// About window. Deliberately a non-modal window rather than an NSAlert:
+    /// A healthy process can still lose its item: FrontBoard sometimes fails
+    /// to re-create the NSStatusItem scene after a display change (XPC race,
+    /// "Error creating FBSScene ... NSStatusItemView") and the item never
+    /// comes back. A live item always owns an NSStatusBarWindow, so a
+    /// windowless button for > 5 s is the tell. The 5 s persistence also
+    /// swallows the async scene registration right after launch.
+    private func checkStatusItemAlive() {
+        if statusItem.button?.window == nil {
+            if itemLostSince == nil {
+                itemLostSince = CFAbsoluteTimeGetCurrent()
+            } else if let since = itemLostSince,
+                      CFAbsoluteTimeGetCurrent() - since > 5.0 {
+                itemLostSince = nil
+                watchdog.reportItemLost()
+            }
+        } else {
+            itemLostSince = nil
+        }
+    }
+
     /// a modal loop runs in modal-panel run-loop mode, where the watchdog
     /// heartbeat timer (.common mode) would stop firing — a box left open
     /// >5 s would trip the self-restart. orderFront is non-blocking, so the
