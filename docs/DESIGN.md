@@ -127,6 +127,26 @@ Quit Tach
 - Menu bar: `CPU  xx  RAM  xx`, zero-padded monospace; "—" if the sample is
   > 3 s stale.
 
+### Menu bar customization (v0.2.0, issue #1)
+
+- `BarConfig` (Codable, UserDefaults key `barConfig`): per-metric visibility
+  (CPU on, GPU off, RAM on by default) and a color per metric from a fixed
+  palette. Mutated on main (menu actions), read on the sampler queue (tick)
+  — `NSLock`-guarded.
+- Template vs. non-template: while every color is "default" the image stays a
+  template (the system tints it — byte-identical v1.0 behavior). The first
+  custom color flips `isTemplate` off and bakes the palette hues into the
+  bitmap; those hues are picked to stay legible on both light and dark bars
+  since we own both modes ourselves from that point.
+- The **Menu Bar** submenu is static structure built once at launch. Only
+  checkmark states ever change, which is safe while the menu is open (the
+  no-restructure-while-open rule constrains inserts/removes, not state).
+- The last visible metric cannot be hidden — an empty status item is a worse
+  failure mode than a stubborn checkbox.
+- The unchanged-render skip (`lastShownStrings`) now also compares
+  `lastShownConfig`, so a visibility/color change re-renders even when every
+  displayed string is identical.
+
 ## Watchdog
 
 Main-queue heartbeat at 10 Hz. If no beat lands for > 5 s, the app
